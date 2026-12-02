@@ -6,6 +6,75 @@
 # Environment: PREFIX (default ~/.local)
 set -euo pipefail
 
+# --- helpers for apt ---
+
+# Distro-aware package checks/installs for apt (Debian/Ubuntu), dnf (Fedora/RHEL) and pacman (Arch).
+#
+#   ensure_pkgs zenity unzip \
+#     debian: 'libjack0>=1.9' \
+#     fedora: jack-audio-connection-kit \
+#     arch:   jack2
+#
+# Specs before any section, or under "all:", apply everywhere. A section "a,b:" applies when
+# a or b is this system's ID or one of its ID_LIKE entries from /etc/os-release, so "debian:"
+# also covers Ubuntu and Mint, and "arch:" covers Manjaro and EndeavourOS.
+
+_os_ids=($( . /etc/os-release 2>/dev/null; echo "${ID-} ${ID_LIKE-}" ))
+
+_have() { command -v "$1" >/dev/null; }
+_root() { if ((EUID)); then sudo "$@"; else "$@"; fi; }
+
+if _have dpkg-query && _have apt-get; then
+  _pkg_vers()    { dpkg-query -W -f='${db:Status-Status} ${Version}\n' "$1" 2>/dev/null | sed -n 's/^installed //p'; }
+  _pkg_ge()      { dpkg --compare-versions "$1" ge "$2"; }
+  _pkg_install() { _root apt-get update -qq && _root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"; }
+elif _have rpm && _have dnf; then
+  _pkg_vers()    { rpm -q --quiet "$1" && rpm -q --qf '%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n' "$1"; }
+  _pkg_ge()      { (( $(rpm --eval "%{lua:print(rpm.vercmp('$1', '$2'))}") >= 0 )); }
+  _pkg_install() { _root dnf install -y -q "$@"; }
+elif _have pacman; then
+  _pkg_vers()    { pacman -Q "$1" 2>/dev/null | cut -d' ' -f2; }
+  _pkg_ge()      { (( $(vercmp "$1" "$2") >= 0 )); }
+  _pkg_install() { _root pacman -S --needed --noconfirm "$@"; }
+else
+  _pkg_vers()    { return 1; }
+  _pkg_install() { echo "no supported package manager (apt, dnf, pacman)" >&2; return 1; }
+fi
+
+# has_pkg NAME [MINVER]: true if NAME is installed and, if MINVER is given, its version is >= MINVER
+has_pkg() {
+  local v
+  while read -r v; do
+    [[ -z ${2-} ]] || _pkg_ge "$v" "$2" && return 0
+  done < <(_pkg_vers "$1")
+  return 1
+}
+
+# pkg_ok SPEC: has_pkg for a "name" or "name>=minver" spec
+pkg_ok() { if [[ $1 == *'>='* ]]; then has_pkg "${1%%>=*}" "${1#*>=}"; else has_pkg "$1"; fi; }
+
+# ensure_pkgs [SECTION:] SPEC...: install whatever this distro's specs are missing; fail listing what's still unsatisfied
+ensure_pkgs() {
+  local s id on=1 specs=() missing=() failed=()
+  for s; do
+    if [[ $s == *: ]]; then
+      on=
+      for id in all "${_os_ids[@]}"; do [[ ,${s%:}, == *,$id,* ]] && on=1; done
+    elif [[ $on ]]; then
+      specs+=("$s")
+    fi
+  done
+  for s in "${specs[@]}"; do pkg_ok "$s" || missing+=("${s%%>=*}"); done
+  ((${#missing[@]})) || return 0
+  _pkg_install "${missing[@]}" || true
+  for s in "${specs[@]}"; do pkg_ok "$s" || failed+=("$s"); done
+  ((${#failed[@]})) || return 0
+  echo "unsatisfied: ${failed[*]}" >&2
+  return 1
+}
+
+# --- build and install ---
+
 APP_ID=io.github.un1tz3r0.VcvPluginInstaller
 MIME=application/x-vcvplugin
 SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -13,6 +82,12 @@ BUILD=$SRC/_build
 PREFIX=${PREFIX:-$HOME/.local}
 
 have() { command -v "$1" >/dev/null; }
+
+# be sure we have required packages from distro's package manager
+ensure_pkgs gettext meson zstd \
+  debian: python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+  fedora: python3-gobject gtk4 libadwaita \
+  arch: python-gobject gtk4 libadwaita
 
 if [[ ${1:-} == --uninstall ]]; then
   ninja -C "$BUILD" uninstall

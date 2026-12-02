@@ -85,6 +85,15 @@
 
   <!-- Every pull request adds a release here and bumps vcvplugin/VERSION; merging it tags and publishes the release. -->
   <releases>
+    <release version="0.3.0" date="2026-12-02">
+      <description translate="no">
+        <p>Install desktop integration for the current user with a new script.</p>
+        <ul>
+          <li>Checks and installs required packages on Debian/Ubuntu, Fedora and Arch</li>
+          <li>Builds and installs with Meson and registers the default handler for .vcvplugin files</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-10-16">
       <description translate="no">
         <p>Flatpak, translations and a new icon.</p>
